@@ -1,0 +1,104 @@
+---
+title: "Do NFL Teams Form Trading Communities?"
+author: "Ridwan Mohamed"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    theme: cosmo
+    highlight: tango
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+# Summary
+
+This project looks at trades between NFL teams. I wanted to know if teams form trading groups, and if those groups match the divisions. Teams play their own division twice a year, so I figured they might trade with each other more.
+
+The network is the 32 NFL teams. Each team is a node, and a tie means two teams made a trade. The weight is how many trades they made. My goals were to see which teams trade the most, find trading groups with Louvain, and compare those groups with the divisions. I first planned to look at quarterback and receiver passing, but I switched to trades after my professor's feedback.
+
+# Setup and data
+
+The nodes are NFL teams. A tie means two teams made a trade, and the weight is how many trades they made. The ties are undirected, because I only care that two teams traded. The data comes from the nflverse project. Lee Sharpe keeps the trade records, and they come from Pro Football Reference. I loaded them in R with the nflreadr package. Link: https://nflreadr.nflverse.com
+
+I used nflreadr to get the data, dplyr to clean it, and igraph to build the network. The functions load_trades(), load_teams(), and clean_team_abbrs() come from nflreadr. The code counts each trade once per pair of teams and adds each team's division.
+
+```{r setup-data, message=FALSE, warning=FALSE}
+library(nflreadr)
+library(dplyr)
+library(igraph)
+
+trades <- load_trades()
+
+edges <- trades %>%
+  mutate(gave = clean_team_abbrs(gave), received = clean_team_abbrs(received)) %>%
+  mutate(a = pmin(gave, received), b = pmax(gave, received)) %>%
+  distinct(trade_id, a, b) %>%
+  count(a, b, name = "weight")
+
+teams <- load_teams(current = TRUE)
+nodes <- data.frame(name = teams$team_abbr, division = teams$team_division)
+
+g <- graph_from_data_frame(edges, directed = FALSE, vertices = nodes)
+```
+
+The trades cover `r min(trades$season)` to `r max(trades$season)`. The network has `r vcount(g)` teams and `r ecount(g)` ties. Teams that moved cities were combined into one team.
+
+# Analysis
+
+```{r analysis}
+set.seed(1)
+cl <- cluster_louvain(g)
+tab <- table(Division = V(g)$division, Community = membership(cl))
+
+top_degree <- sort(degree(g), decreasing = TRUE)
+top_between <- sort(betweenness(g, directed = FALSE, weights = NA), decreasing = TRUE)
+head(top_degree, 5)
+head(top_between, 5)
+tab
+```
+
+Degree is how many other teams a team traded with. `r sum(top_degree == top_degree[[1]])` teams (`r paste(names(top_degree)[top_degree == top_degree[[1]]], collapse = ", ")`) traded with all `r vcount(g) - 1` other teams. The network is very dense. `r ecount(g)` of the `r vcount(g) * (vcount(g) - 1) / 2` possible pairs traded, which is a density of `r round(edge_density(g), 2)`. Betweenness shows which teams sit between other teams, like a middleman. `r paste(names(top_between)[round(top_between, 3) == round(max(top_between), 3)], collapse = ", ")` tie for the highest, but the numbers are small for everyone because almost every team is connected to every other team.
+
+Louvain found `r length(cl)` communities with a modularity of `r round(modularity(cl), 2)`. That is close to 0, so the groups are weak. The table compares the communities with the divisions. The most any division keeps together is `r max(tab)` of its 4 teams (AFC North and AFC South). The AFC East and NFC West each have one team in every community, so the Seahawks, 49ers, Rams, and Cardinals all ended up in different groups. The trading groups don't match the divisions. Teams trade across the whole league.
+
+There are other explanations too. Trades might depend on a general manager or coach and who they know around the league, not on the division. A team's needs also change every year.
+
+# The network
+
+```{r plot, fig.width=12, fig.height=6, fig.cap="NFL trade network, same layout in both panels. Node size = number of trading partners, line width = trades between two teams. Left: color = trading community. Right: color = division."}
+set.seed(1)
+lay <- layout_with_fr(g)
+
+comm_cols <- hcl.colors(length(cl), "Dark 3")
+div_names <- sort(unique(V(g)$division))
+div_cols <- hcl.colors(length(div_names), "Dark 3")
+names(div_cols) <- div_names
+
+par(mfrow = c(1, 2), mar = c(0, 0, 2, 0))
+
+plot(g, layout = lay, vertex.color = comm_cols[membership(cl)],
+     vertex.size = degree(g) / 2, vertex.label.cex = 0.6, vertex.label.color = "white",
+     edge.width = 0.2 + E(g)$weight / 4, edge.color = adjustcolor("gray40", 0.3),
+     main = "Colored by trading community")
+legend("bottomleft", legend = paste("Community", 1:length(cl)), pt.bg = comm_cols,
+       pch = 21, bty = "n", cex = 0.8)
+
+plot(g, layout = lay, vertex.color = div_cols[V(g)$division],
+     vertex.size = degree(g) / 2, vertex.label.cex = 0.6, vertex.label.color = "white",
+     edge.width = 0.2 + E(g)$weight / 4, edge.color = adjustcolor("gray40", 0.3),
+     main = "Colored by division")
+legend("bottomleft", legend = div_names, pt.bg = div_cols, pch = 21, bty = "n", cex = 0.7)
+
+par(mfrow = c(1, 1))
+```
+
+Each circle is a team. The left panel is colored by trading community and the right panel by division. Both use the same layout, so every team is in the same spot. Thicker lines mean more trades. If the groups matched the divisions, the same teams would share colors in both panels, and they don't. For example, the four NFC West teams (SEA, SF, LA, ARI) are four different colors on the left. The communities are mixed together, and almost every team is connected to almost every other team, so it looks like one big tangle.
+
+# Conclusion 
+
+My main takeaway is that NFL teams don't form strong trading communities. `r ecount(g)` of `r vcount(g) * (vcount(g) - 1) / 2` possible pairs of teams traded, so almost everyone trades with everyone. Louvain found `r length(cl)` groups, but the modularity was only `r round(modularity(cl), 2)`, and the groups don't match the divisions.
+
+There are some limits. A trade counts the same whether it was a late-round pick or a star player, so the weight shows how often teams trade, not how big the trades were. Some trades have more than two teams, and I counted each pair once. The data also covers `r min(trades$season)` to `r max(trades$season)`, so different eras are mixed together. Louvain is also a bit random, so I set a seed.
+
+With more time, I would weight the ties by how valuable the picks and players were. I would also look at shorter time periods, like five years at a time, to see if groups show up.
